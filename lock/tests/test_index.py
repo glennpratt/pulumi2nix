@@ -1,15 +1,19 @@
-"""Tests for the lock tool's index fast path (index_hashes).
+"""Tests for the lock tool: index fast path, direct hashing, --check mode.
 
 The walker itself is the Rust crate under walker/ (unit + wiremock tests
 there; cross-implementation contract via scripts/index-e2e.sh). These tests
-cover the Python side that consumes an index: shard lookup, misses, and the
-server-override opt-out.
+cover the Python side: consuming an index (shard lookup, misses, and the
+server-override opt-out), and resolving hashes directly from releases.
 """
 
+import hashlib
+import io
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 import pulumi2nix_lock as lock
 
@@ -66,6 +70,55 @@ class IndexFastPathTests(unittest.TestCase):
         # The index vouches only for the official URL convention.
         spec = self.spec(server="github://api.github.com/someorg")
         self.assertEqual(lock.index_hashes(str(self.index_dir), spec, PLATFORMS), {})
+
+
+class ResolveHashesTests(unittest.TestCase):
+    """resolve_hashes against a faked release: (method, asset) -> response.
+
+    A response is the body, or an int HTTP error status. Unlisted requests 404.
+    """
+
+    ASSET = "pulumi-resource-aaa-v2.0.0-linux-amd64.tar.gz"
+    CHECKSUMS = "pulumi-aaa_2.0.0_checksums.txt"
+    LISTED = "ab" * 32
+
+    def resolve(self, responses):
+        self.requests = []
+
+        def urlopen(req):
+            key = (req.get_method(), req.full_url.rsplit("/", 1)[-1])
+            self.requests.append(key)
+            resp = responses.get(key, 404)
+            if isinstance(resp, int):
+                raise urllib.error.HTTPError(req.full_url, resp, "", {}, None)
+            return io.BytesIO(resp)
+
+        spec = lock.PluginSpec(python_package="pulumi-aaa", python_version="2.0.0",
+                               name="aaa", version="2.0.0")
+        with mock.patch.object(lock.urllib.request, "urlopen", urlopen):
+            lock.resolve_hashes(spec, ["linux-amd64"])
+        return spec.hashes
+
+    def checksums(self):
+        return f"{self.LISTED}  {self.ASSET}\n".encode()
+
+    def test_checksum_used_without_download_when_asset_exists(self):
+        hashes = self.resolve({("GET", self.CHECKSUMS): self.checksums(),
+                               ("HEAD", self.ASSET): b""})
+        self.assertEqual(hashes, {"linux-amd64": lock.sha256_sri(self.LISTED)})
+        self.assertNotIn(("GET", self.ASSET), self.requests)
+
+    def test_checksum_for_never_uploaded_asset_is_not_recorded(self):
+        hashes = self.resolve({("GET", self.CHECKSUMS): self.checksums()})
+        self.assertEqual(hashes, {})
+        self.assertIn(("HEAD", self.ASSET), self.requests)
+
+    def test_inconclusive_head_falls_back_to_download(self):
+        hashes = self.resolve({("GET", self.CHECKSUMS): self.checksums(),
+                               ("HEAD", self.ASSET): 405,
+                               ("GET", self.ASSET): b"tarball"})
+        digest = hashlib.sha256(b"tarball").hexdigest()
+        self.assertEqual(hashes, {"linux-amd64": lock.sha256_sri(digest)})
 
 
 class CheckModeTests(unittest.TestCase):

@@ -68,6 +68,27 @@ def sha256_of_url(url: str) -> str:
     return digest.hexdigest()
 
 
+def asset_exists(url: str) -> bool:
+    """Does the asset actually exist? Checksums files can list assets that
+    were never uploaded (observed on pulumi-kubernetes v2.x: sha256 checksums
+    enumerate linux-arm64 while the release has no such asset), so a
+    checksums entry alone is not proof of existence.
+
+    Only a 404 means absent; any other HTTP error is raised, since it says
+    nothing about the asset.
+    """
+    req = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT}, method="HEAD"
+    )
+    try:
+        with urllib.request.urlopen(req):
+            return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+
+
 @dataclass
 class CliSpec:
     """The official pulumi/pulumi CLI release matching the `pulumi` SDK
@@ -246,10 +267,20 @@ def resolve_hashes(spec: PluginSpec | CliSpec, platforms: list[str]) -> None:
 
     for platform in platforms:
         asset = spec.asset_name(platform)
-        if asset in checksums:
-            spec.hashes[platform] = sha256_sri(checksums[asset])
-            continue
         url = f"{spec.base_url}/{asset}"
+        if asset in checksums:
+            try:
+                if asset_exists(url):
+                    spec.hashes[platform] = sha256_sri(checksums[asset])
+                else:
+                    log(f"  {label}: WARNING: {asset} is in the checksums file "
+                        "but was never uploaded (HTTP 404), skipping platform")
+                continue
+            except urllib.error.HTTPError as e:
+                # Inconclusive (throttled, or a server without HEAD support):
+                # let the download below settle it.
+                log(f"  {label}: HEAD {url} -> HTTP {e.code}, "
+                    "falling back to download")
         log(f"  {label}: downloading {asset}")
         try:
             data = http_get(url)
