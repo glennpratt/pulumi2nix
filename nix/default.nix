@@ -26,11 +26,15 @@ rec {
   # Fetch the official pulumi/pulumi CLI release (CLI + bundled language hosts).
   fetchCli = import ./fetch-cli.nix { inherit lib systemToTarget; };
 
+  # Pick one locked provider's origin: release binary, source recipe, or a
+  # given package. Internal to mkPulumiEnv.
+  resolveProvider = import ./resolve-provider.nix { inherit lib fetchPlugin; };
+
   # Synthesize the ~/.pulumi/plugins layout as a linkFarm.
   mkPluginStore = import ./plugin-store.nix { inherit lib; };
 
   # The main user-facing builder: lockFile + pythonEnv -> wrapped `pulumi`.
   mkPulumiEnv = import ./mk-pulumi-env.nix {
-    inherit lib loadLock fetchPlugin fetchCli mkPluginStore systemToTarget;
+    inherit lib loadLock resolveProvider fetchCli mkPluginStore systemToTarget;
   };
 }

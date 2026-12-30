@@ -83,11 +83,60 @@ See [examples/random](examples/random) for a complete working project; the
 dev flake's checks (`nix flake check ./dev`) run `pulumi preview` against it
 fully offline inside the Nix build sandbox.
 
+## Choosing where providers come from
+
+By default every provider is the official release binary. You can instead
+build providers from source, or supply your own package, for all of them or
+one at a time:
+
+```nix
+pulumi2nix.lib.mkPulumiEnv {
+  inherit pkgs pythonEnv;
+  lockFile = ./pulumi-lock.json;
+
+  sourcePreference = "release";      # the default for every provider, or "source"
+  providers.random = "source";       # override one provider
+  providers.internal = myProvider;   # or use this derivation
+
+  # How to build providers set to "source".
+  recipes.random = { version, ... }: myBuildOfRandom version;
+}
+```
+
+- **The lock still decides the version.** A recipe is called with the locked
+  version, and a package of any other version is an error.
+- **Nothing falls back.** A provider set to `"source"` without a recipe is an
+  error, never a silent download of the upstream binary.
+- A recipe or package must have `bin/pulumi-resource-<name>`.
+- This covers provider plugins only. The Pulumi CLI is still the official
+  release unless you pass `pulumi`.
+
+pulumi2nix ships no recipes. Builders such as
+[UnstoppableMango/pulumi2nix](https://github.com/UnstoppableMango/pulumi2nix)
+produce packages of the right shape:
+
+```nix
+recipes.random = { version, ... }:
+  builders.mkTerraformBridgeProvider {
+    owner = "pulumi";
+    repo = "pulumi-random";
+    inherit version;
+    hash = "sha256-...";          # both hashes change with the version
+    vendorHash = "sha256-...";
+    cmdGen = "pulumi-tfgen-random";
+    cmdRes = "pulumi-resource-random";
+  };
+```
+
+Source builds can be slow. A binary cache (Attic, Cachix, ...) needs no setting
+here: Nix substitutes a build whose store path is already cached. For that to
+hit, build recipes with the same nixpkgs revision that filled the cache.
+
 ## Library API (`pulumi2nix.lib`)
 
 | Function | Purpose |
 | --- | --- |
-| `mkPulumiEnv { pkgs, lockFile, pythonEnv?, pulumi?, languageHosts?, extraResourcePlugins?, name? }` | lock file → wrapped `pulumi` executable |
+| `mkPulumiEnv { pkgs, lockFile, pythonEnv?, pulumi?, languageHosts?, sourcePreference?, providers?, recipes?, extraResourcePlugins?, name? }` | lock file → wrapped `pulumi` executable |
 | `fetchPlugin { pkgs, name, version, hash, target?, baseURL? }` | one plugin release tarball as a fixed-output derivation |
 | `mkPluginStore { pkgs, resourcePlugins, languageHosts }` | synthesize the `~/.pulumi/plugins` layout as a linkFarm |
 | `loadLock lockFile` | parse/validate a `pulumi-lock.json` |

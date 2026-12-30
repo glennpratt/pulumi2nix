@@ -7,7 +7,7 @@
 # $PULUMI_HOME/plugins/ at startup. Pulumi then sees natively-installed
 # plugins: no "from $PATH" warnings, and with automatic plugin acquisition
 # disabled it can never silently hit the network.
-{ lib, loadLock, fetchPlugin, fetchCli, mkPluginStore, systemToTarget }:
+{ lib, loadLock, resolveProvider, fetchCli, mkPluginStore, systemToTarget }:
 { pkgs
 , lockFile               # path to pulumi-lock.json (from pulumi2nix-lock)
 , pythonEnv ? null       # e.g. a uv2nix virtualenv; sets PULUMI_PYTHON_CMD
@@ -19,6 +19,12 @@
                          # store. Default: none when the bundled CLI already
                          # carries its language hosts, else nixpkgs' python
                          # host to accompany pkgs.pulumi.
+, sourcePreference ? "release" # where locked providers come from: "release"
+                         # (official binaries) or "source" (via `recipes`)
+, providers ? { }        # per-provider override of sourcePreference:
+                         # <name> = "release" | "source" | a derivation
+, recipes ? { }          # <name> = { version, ... }: derivation with
+                         # bin/pulumi-resource-<name>; used for "source"
 , extraResourcePlugins ? [ ] # extra [{ name, version, drv }] beyond the lock
 , name ? "pulumi"
 }:
@@ -60,21 +66,24 @@ let
         drv = host;
       }];
 
-  resourcePlugins = lib.mapAttrsToList
-    (pluginName: p: {
-      name = pluginName;
-      inherit (p) version;
-      drv = fetchPlugin {
-        inherit pkgs target;
+  # A name the lock doesn't have is a typo or a dropped dependency; ignoring
+  # it would quietly leave the real provider on its default origin.
+  unknownProviders = lib.attrNames (removeAttrs providers (lib.attrNames lock.plugins));
+
+  resourcePlugins = lib.throwIf (unknownProviders != [ ])
+    ("pulumi2nix: `providers` names plugins that aren't in the lock: "
+      + "${toString unknownProviders} (use extraResourcePlugins to add plugins)")
+    (lib.mapAttrsToList
+      (pluginName: plugin: {
         name = pluginName;
-        inherit (p) version baseURL;
-        hash = p.hashes.${target} or (throw (
-          "pulumi2nix: no hash for plugin '${pluginName}' v${p.version} on "
-          + "${target}; re-run pulumi2nix-lock with --platform ${target}"
-        ));
-      };
-    })
-    lock.plugins
+        inherit (plugin) version;
+        drv = resolveProvider {
+          inherit pkgs target plugin recipes;
+          name = pluginName;
+          choice = providers.${pluginName} or sourcePreference;
+        };
+      })
+      lock.plugins)
   ++ extraResourcePlugins;
 
   pluginStore = mkPluginStore {
