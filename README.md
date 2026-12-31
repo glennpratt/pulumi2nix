@@ -131,6 +131,9 @@ providers.random.recipe = { version, ... }:
     vendorHash = "sha256-...";
     cmdGen = "pulumi-tfgen-random";
     cmdRes = "pulumi-resource-random";
+    extraLdflags = [
+      "-X github.com/pulumi/pulumi-random/provider/v4/pkg/version.Version=v${version}"
+    ];
   };
 ```
 
