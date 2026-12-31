@@ -81,6 +81,11 @@
           PYTHONPATH=src python3 -m unittest discover -s tests -v
           touch $out
         '';
+        # Release/source/package selection in mkPulumiEnv, on fake providers.
+        provider-sources = import ./checks/provider-sources.nix {
+          inherit lib pkgs;
+          pulumi2nix = pulumi2nixLib;
+        };
       });
 
       devShells = forAllSystems (pkgs: {

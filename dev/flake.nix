@@ -103,6 +103,26 @@
         # linked through the plugin store.
         e2e-preview-nixpkgs-cli = mkPreviewCheck pkgs "e2e-preview-nixpkgs-cli"
           (exampleFor pkgs { pulumi = pkgs.pulumi; });
+        # One provider from a recipe, the other from its release. The recipe
+        # repackages the release binary as $out/bin, the shape a from-source
+        # build has, so this covers the wiring without a long Go build.
+        e2e-preview-recipe = mkPreviewCheck pkgs "e2e-preview-recipe"
+          (exampleFor pkgs {
+            providers.random.from = "source";
+            providers.random.recipe = { version, ... }:
+              let
+                locked = (pulumi2nixLib.loadLock "${example-random}/pulumi-lock.json").plugins.random;
+                release = pulumi2nixLib.fetchPlugin {
+                  inherit pkgs version;
+                  name = "random";
+                  hash = locked.hashes.${pulumi2nixLib.systemToTarget.${pkgs.stdenv.hostPlatform.system}};
+                };
+              in
+              pkgs.runCommandLocal "pulumi-random-${version}" { inherit version; } ''
+                mkdir -p $out/bin
+                cp ${release}/pulumi-resource-random $out/bin/
+              '';
+          });
       });
     };
 }
