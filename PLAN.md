@@ -71,9 +71,9 @@ Architecture (from `scratch/Pulumi Nix Module for Dependency Management.md`):
       language host. Both modes have e2e checks that fail on ANY warning.
       Verified on macOS + Linux VM (pulumi-watch is a Rust binary needing
       libgcc_s via buildInputs; the Go binaries are static)
-- [x] Provider origin: `sourcePreference` / `providers` / `recipes` on
-      `mkPulumiEnv` pick release binaries, source builds, or a given package
-      per provider (modelled on uv2nix's `sourcePreference`). The lock keeps
+- [x] Provider origin: `sourcePreference` and `providers.<name>.{from,recipe,package}`
+      on `mkPulumiEnv` pick release binaries, source builds, or a Nix
+      package per provider (modelled on uv2nix's `sourcePreference`). The lock keeps
       deciding the version, and there is no fallback between origins. No
       recipes ship here: they need per-provider patches and flags, which is
       the upkeep uv2nix also leaves to separate repos.

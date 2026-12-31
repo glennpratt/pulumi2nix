@@ -108,8 +108,8 @@
         # build has, so this covers the wiring without a long Go build.
         e2e-preview-recipe = mkPreviewCheck pkgs "e2e-preview-recipe"
           (exampleFor pkgs {
-            providers.random = "source";
-            recipes.random = { version, ... }:
+            providers.random.from = "source";
+            providers.random.recipe = { version, ... }:
               let
                 locked = (pulumi2nixLib.loadLock "${example-random}/pulumi-lock.json").plugins.random;
                 release = pulumi2nixLib.fetchPlugin {

@@ -1,5 +1,5 @@
-# mkPulumiEnv's choice of provider origin (sourcePreference / providers /
-# recipes), on fake providers so nothing is downloaded or compiled.
+# mkPulumiEnv's choice of provider origin (sourcePreference and
+# providers.<name>), on fake providers so nothing is downloaded or compiled.
 { lib, pkgs, pulumi2nix }:
 let
   target = pulumi2nix.systemToTarget.${pkgs.stdenv.hostPlatform.system};
@@ -20,7 +20,11 @@ let
       chmod +x $out/bin/${bin}
     '';
 
-  recipes = lib.genAttrs [ "aaa" "bbb" ] (name: { version, ... }: build { inherit name version; });
+  # Covers a provider the lock doesn't have, as a shared recipe set would.
+  recipes = lib.genAttrs [ "aaa" "bbb" "ccc" ] (name: {
+    recipe = { version, ... }: build { inherit name version; };
+  });
+  withRecipes = lib.recursiveUpdate recipes;
 
   pluginsOf = args:
     lib.listToAttrs (map (p: lib.nameValuePair p.name p.drv)
@@ -38,32 +42,42 @@ let
   fails = args: !(builtins.tryEval (env args).pluginStore.drvPath).success;
 
   default = pluginsOf { };
-  source = pluginsOf { sourcePreference = "source"; inherit recipes; };
-  mixed = pluginsOf { providers.aaa = "source"; inherit recipes; };
-  optOut = pluginsOf { sourcePreference = "source"; providers.bbb = "release"; inherit recipes; };
-  given = pluginsOf { providers.aaa = build { name = "aaa"; version = "1.2.3"; }; };
+  source = pluginsOf { sourcePreference = "source"; providers = recipes; };
+  mixed = pluginsOf { providers = withRecipes { aaa.from = "source"; }; };
+  optOut = pluginsOf { sourcePreference = "source"; providers = withRecipes { bbb.from = "release"; }; };
+  given = pluginsOf { providers.aaa.package = build { name = "aaa"; version = "1.2.3"; }; };
 
   cases = {
     "default is the release binary" =
       same default.aaa (released "aaa") && same default.bbb (released "bbb");
     "sourcePreference applies to every provider" =
       !same source.aaa (released "aaa") && !same source.bbb (released "bbb");
+    "a recipe alone doesn't change the origin" =
+      same (pluginsOf { providers = recipes; }).aaa (released "aaa");
     "providers overrides one provider" =
       same mixed.aaa source.aaa && same mixed.bbb (released "bbb");
     "providers can opt out of source" =
       same optOut.aaa source.aaa && same optOut.bbb (released "bbb");
-    "a derivation is used as given" = same given.aaa source.aaa;
-    "source without a recipe fails" = fails { providers.aaa = "source"; };
+    "a package is used as given" = same given.aaa source.aaa;
+    "source without a recipe fails" = fails { providers.aaa.from = "source"; };
     "a package of another version fails" =
-      fails { providers.aaa = build { name = "aaa"; version = "9.9.9"; }; };
+      fails { providers.aaa.package = build { name = "aaa"; version = "9.9.9"; }; };
     "a provider missing from the lock fails" =
-      fails { providers.typo = "release"; };
-    "an unknown origin fails" = fails { providers.aaa = "sdist"; };
+      fails { providers.typo.from = "release"; };
+    "an unknown origin fails" = fails { providers.aaa.from = "sdist"; };
+    "an unknown setting fails" = fails { providers.aaa.form = "release"; };
+    "from nix takes the package" = same given.aaa (pluginsOf {
+      providers.aaa = { from = "nix"; package = build { name = "aaa"; version = "1.2.3"; }; };
+    }).aaa;
+    "from nix without a package fails" = fails { providers.aaa.from = "nix"; };
+    "a package with another origin fails" = fails {
+      providers.aaa = { from = "source"; package = build { name = "aaa"; version = "1.2.3"; }; };
+    };
   };
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
 
   misnamed = (pluginsOf {
-    providers.aaa = build { name = "aaa"; version = "1.2.3"; bin = "wrong-name"; };
+    providers.aaa.package = build { name = "aaa"; version = "1.2.3"; bin = "wrong-name"; };
   }).aaa;
 in
 assert lib.assertMsg (failed == [ ])

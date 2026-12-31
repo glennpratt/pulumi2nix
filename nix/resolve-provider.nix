@@ -1,9 +1,10 @@
 # Decide where one locked provider plugin comes from, and return its plugin
-# directory. The lock always fixes the version; this only picks the origin:
+# directory. The lock always fixes the version; `settings` only picks the
+# origin:
 #
-#   "release"     the official release tarball, by the hash in the lock
-#   "source"      recipes.<name> { version; }, e.g. a from-source build
-#   a derivation  used as given
+#   from = "release"   the official release tarball, by the hash in the lock
+#   from = "source"    settings.recipe { version; }, e.g. a from-source build
+#   from = "nix"       settings.package, as given (implied by setting it)
 #
 # There is deliberately no fallback between them: someone who asked for a
 # source build must never silently get an upstream binary.
@@ -12,8 +13,8 @@
 , target
 , name
 , plugin               # the lock's plugins.<name> entry
-, choice
-, recipes
+, settings             # the caller's providers.<name>
+, sourcePreference     # `from` for providers that don't set one
 }:
 let
   inherit (plugin) version;
@@ -27,9 +28,14 @@ let
     ));
   };
 
-  recipe = recipes.${name} or (throw (
-    "pulumi2nix: provider '${name}' is set to build from source, but "
-    + "`recipes` has no '${name}'; add one, or set providers.${name} = \"release\""
+  recipe = settings.recipe or (throw (
+    "pulumi2nix: provider '${name}' is set to build from source but has no "
+    + "recipe; set providers.${name}.recipe, or providers.${name}.from = \"release\""
+  ));
+
+  package = settings.package or (throw (
+    "pulumi2nix: provider '${name}' is set to come from Nix but has no "
+    + "package; set providers.${name}.package"
   ));
 
   # Packages put the binary in $out/bin; a plugin directory has it at the
@@ -50,11 +56,19 @@ let
         mkdir $out
         ln -s "$bin"/* $out/
       '';
+
+  from = settings.from or (if settings ? package then "nix" else sourcePreference);
+
+  unknown = lib.attrNames (removeAttrs settings [ "from" "recipe" "package" ]);
 in
-if lib.isDerivation choice then fromPackage choice
-else if choice == "release" then release
-else if choice == "source" then fromPackage (recipe { inherit version; })
+if unknown != [ ] then
+  throw "pulumi2nix: unknown setting(s) in providers.${name}: ${toString unknown}"
+else if settings ? package && from != "nix" then
+  throw "pulumi2nix: providers.${name} sets `package`, so `from` can only be \"nix\""
+else if from == "release" then release
+else if from == "source" then fromPackage (recipe { inherit version; })
+else if from == "nix" then fromPackage package
 else
   throw
-    ("pulumi2nix: provider '${name}' must be \"release\", \"source\", or a "
-      + "derivation, not ${lib.generators.toPretty { multiline = false; } choice}")
+    ("pulumi2nix: provider '${name}' must come from \"release\", "
+      + "\"source\" or \"nix\", not ${lib.generators.toPretty { multiline = false; } from}")

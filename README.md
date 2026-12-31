@@ -85,9 +85,14 @@ fully offline inside the Nix build sandbox.
 
 ## Choosing where providers come from
 
-By default every provider is the official release binary. You can instead
-build providers from source, or supply your own package, for all of them or
-one at a time:
+By default every provider is the official release binary. Each one can instead
+come from somewhere else:
+
+| `from` | The provider is |
+| --- | --- |
+| `"release"` | the official release binary (default) |
+| `"source"` | built by your `recipe`, which is given the locked version |
+| `"nix"` | exactly the `package` you pass; setting `package` implies this |
 
 ```nix
 pulumi2nix.lib.mkPulumiEnv {
@@ -95,17 +100,18 @@ pulumi2nix.lib.mkPulumiEnv {
   lockFile = ./pulumi-lock.json;
 
   sourcePreference = "release";      # the default for every provider, or "source"
-  providers.random = "source";       # override one provider
-  providers.internal = myProvider;   # or use this derivation
 
-  # How to build providers set to "source".
-  recipes.random = { version, ... }: myBuildOfRandom version;
+  providers.random = {               # override one provider
+    from = "source";
+    recipe = { version, ... }: myBuildOfRandom version;
+  };
+  providers.internal.package = myProvider;   # or use exactly this package
 }
 ```
 
 - **The lock still decides the version.** A recipe is called with the locked
   version, and a package of any other version is an error.
-- **Nothing falls back.** A provider set to `"source"` without a recipe is an
+- **Nothing falls back.** A provider from `"source"` without a recipe is an
   error, never a silent download of the upstream binary.
 - A recipe or package must have `bin/pulumi-resource-<name>`.
 - This covers provider plugins only. The Pulumi CLI is still the official
@@ -116,7 +122,7 @@ pulumi2nix ships no recipes. Builders such as
 produce packages of the right shape:
 
 ```nix
-recipes.random = { version, ... }:
+providers.random.recipe = { version, ... }:
   builders.mkTerraformBridgeProvider {
     owner = "pulumi";
     repo = "pulumi-random";
@@ -128,6 +134,9 @@ recipes.random = { version, ... }:
   };
 ```
 
+A recipe is only used when its provider comes from source, so a shared set can
+be passed whole: `providers = lib.mapAttrs (_: recipe: { inherit recipe; }) recipes;`.
+
 Source builds can be slow. A binary cache (Attic, Cachix, ...) needs no setting
 here: Nix substitutes a build whose store path is already cached. For that to
 hit, build recipes with the same nixpkgs revision that filled the cache.
@@ -136,7 +145,7 @@ hit, build recipes with the same nixpkgs revision that filled the cache.
 
 | Function | Purpose |
 | --- | --- |
-| `mkPulumiEnv { pkgs, lockFile, pythonEnv?, pulumi?, languageHosts?, sourcePreference?, providers?, recipes?, extraResourcePlugins?, name? }` | lock file → wrapped `pulumi` executable |
+| `mkPulumiEnv { pkgs, lockFile, pythonEnv?, pulumi?, languageHosts?, sourcePreference?, providers?, extraResourcePlugins?, name? }` | lock file → wrapped `pulumi` executable |
 | `fetchPlugin { pkgs, name, version, hash, target?, baseURL? }` | one plugin release tarball as a fixed-output derivation |
 | `mkPluginStore { pkgs, resourcePlugins, languageHosts }` | synthesize the `~/.pulumi/plugins` layout as a linkFarm |
 | `loadLock lockFile` | parse/validate a `pulumi-lock.json` |
