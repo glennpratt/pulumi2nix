@@ -22,10 +22,13 @@
 , sourcePreference ? "release" # where locked providers come from: "release"
                          # (official binaries) or "source" (their recipes)
 , providers ? { }        # per-provider settings, all optional:
-                         # <name>.from     overrides sourcePreference;
-                         #                 also "nix", see package
-                         # <name>.recipe   { version, ... }: package, used
-                         #                 when the provider is from source
+                         # <name>.from     overrides the lock (Pulumi.yaml)
+                         #                 and sourcePreference; also "nix",
+                         #                 see package
+                         # <name>.recipe   { version, source, ... }: package,
+                         #                 used when the provider is from
+                         #                 source; `source` is the lock's repo
+                         #                 and hashes
                          # <name>.package  use exactly this package
                          #                 (from = "nix" is implied)
 , extraResourcePlugins ? [ ] # extra [{ name, version, drv }] beyond the lock

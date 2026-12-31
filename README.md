@@ -90,49 +90,65 @@ come from somewhere else:
 
 | `from` | The provider is |
 | --- | --- |
-| `"release"` | the official release binary (default) |
-| `"source"` | built by your `recipe`, which is given the locked version |
-| `"nix"` | exactly the `package` you pass; setting `package` implies this |
+| `release` | the official release binary (default) |
+| `source` | built by your `recipe`, using the source and hashes in the lock |
+| `nix` | exactly the `package` your flake passes |
+
+Choose in `Pulumi.yaml`, next to `uv.lock`, then re-run `pulumi2nix-lock`:
+
+```yaml
+name: my-project
+runtime: python
+pulumi2nix:
+  providers:
+    random:
+      from: source
+    internal:
+      from: nix
+```
+
+and supply what Nix needs to build them:
 
 ```nix
 pulumi2nix.lib.mkPulumiEnv {
   inherit pkgs pythonEnv;
   lockFile = ./pulumi-lock.json;
 
-  sourcePreference = "release";      # the default for every provider, or "source"
-
-  providers.random = {               # override one provider
-    from = "source";
-    recipe = { version, ... }: myBuildOfRandom version;
-  };
-  providers.internal.package = myProvider;   # or use exactly this package
+  providers.random.recipe = { version, source, ... }:
+    builders.mkTerraformBridgeProvider (source // {
+      inherit version;
+      cmdGen = "pulumi-tfgen-random";
+      cmdRes = "pulumi-resource-random";
+      extraLdflags = [
+        "-X github.com/pulumi/pulumi-random/provider/v4/pkg/version.Version=v${version}"
+      ];
+    });
+  providers.internal.package = myProvider;
 }
 ```
 
 - **The lock still decides the version.** A recipe is called with the locked
   version, and a package of any other version is an error.
-- **Nothing falls back.** A provider from `"source"` without a recipe is an
-  error, never a silent download of the upstream binary.
+- **Nothing falls back.** A provider from source without a recipe is an error,
+  never a silent download of the upstream binary.
 - A recipe or package must have `bin/pulumi-resource-<name>`.
 - This covers provider plugins only. The Pulumi CLI is still the official
   release unless you pass `pulumi`.
 
-pulumi2nix ships no recipes. Builders such as
-[UnstoppableMango/pulumi2nix](https://github.com/UnstoppableMango/pulumi2nix)
-produce packages of the right shape:
+pulumi2nix ships no recipes; `builders` above is
+[UnstoppableMango/pulumi2nix](https://github.com/UnstoppableMango/pulumi2nix),
+whose packages have the right shape. The lock's `source` has the arguments that
+`fetchFromGitHub` and `buildGoModule` take (`owner`, `repo`, `rev`,
+`fetchSubmodules`, `hash`, `vendorHash`), so most recipes can pass it straight
+through. Its hashes are for the unmodified upstream source: a recipe that
+patches the source needs its own, and can ignore `source`.
 
-```nix
-providers.random.recipe = { version, ... }:
-  builders.mkTerraformBridgeProvider {
-    owner = "pulumi";
-    repo = "pulumi-random";
-    inherit version;
-    hash = "sha256-...";          # both hashes change with the version
-    vendorHash = "sha256-...";
-    cmdGen = "pulumi-tfgen-random";
-    cmdRes = "pulumi-resource-random";
-  };
-```
+Locking source downloads all of a provider's Go modules, so hashes already in
+`pulumi-lock.json` are kept while the version is the same. `--check` only makes
+sure they are there; add `--refresh-source` to recompute them.
+
+`providers.<name>.from` in Nix overrides `Pulumi.yaml`, and `sourcePreference`
+sets the default for providers that neither mentions.
 
 A recipe is only used when its provider comes from source, so a shared set can
 be passed whole: `providers = lib.mapAttrs (_: recipe: { inherit recipe; }) recipes;`.

@@ -77,8 +77,12 @@ Architecture (from `scratch/Pulumi Nix Module for Dependency Management.md`):
       deciding the version, and there is no fallback between origins. No
       recipes ship here: they need per-provider patches and flags, which is
       the upkeep uv2nix also leaves to separate repos.
-- [ ] Source hashes (`src` + Go `vendorHash`) in the index, so a recipe can
-      build whatever version the lock asks for
+- [x] Source locking: `pulumi2nix.providers.<name>.from` in Pulumi.yaml
+      (`release` | `source` | `nix`) tells the lock tool what to hash. For
+      `source` it records the repo, the source hash and the Go `vendorHash`,
+      which a recipe can pass straight to its builder. Pulumi.yaml rather
+      than pyproject.toml so the setting carries over to other languages.
+- [ ] Source hashes in the index, as a fast path like the release hashes
 - [ ] Overrides: per-provider URL/repo overrides for community providers
       (pulumiverse etc., `server: github://api.github.com/<org>` already
       handled; add manual escape hatch)

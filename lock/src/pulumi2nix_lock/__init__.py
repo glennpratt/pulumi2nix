@@ -7,9 +7,12 @@ then resolves per-platform SRI hashes for the plugin binary tarballs —
 preferring the official ``*_checksums.txt`` release asset, falling back to
 downloading and hashing the tarballs directly.
 
+Providers that Pulumi.yaml sets to build from source get source hashes
+instead (see source.py), and those set to come from Nix get none.
+
 Output: pulumi-lock.json, consumed by the pulumi2nix Nix library.
 
-Stdlib only, on purpose.
+Stdlib only apart from PyYAML, on purpose.
 """
 
 from __future__ import annotations
@@ -27,6 +30,9 @@ import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .settings import SettingsError, find_project_file, load_origins
+from .source import SourceError, github_repo, resolve_source
 
 LOCK_FORMAT_VERSION = 1
 
@@ -123,6 +129,8 @@ class PluginSpec:
     version: str  # plugin version from pulumi-plugin.json
     server: str | None = None  # optional download server override
     hashes: dict[str, str] = field(default_factory=dict)  # platform -> SRI
+    origin: str | None = None  # `from` in Pulumi.yaml; None if not set there
+    source: dict | None = None  # repo and hashes to build from source
 
     @property
     def base_url(self) -> str:
@@ -315,6 +323,38 @@ def index_hashes(index: str, spec: PluginSpec, platforms: list[str]) -> dict[str
     return {p: h for p, h in hashes.items() if p in platforms and h is not None}
 
 
+def apply_origins(specs: list[PluginSpec], origins: dict[str, str]) -> None:
+    unknown = sorted(set(origins) - {spec.name for spec in specs})
+    if unknown:
+        raise SettingsError("pulumi2nix.providers names providers that aren't in "
+                            f"uv.lock: {', '.join(unknown)}")
+    for spec in specs:
+        spec.origin = origins.get(spec.name)
+
+
+def locked_source(existing: dict | None, spec: PluginSpec) -> dict | None:
+    """The output file's source section for this exact repo and version.
+
+    Reused because recomputing it means downloading every Go dependency, and
+    a release's source doesn't change.
+    """
+    try:
+        source = existing["plugins"][spec.name]["source"]
+        locked = (source["owner"], source["repo"], source["rev"])
+        complete = {"hash", "vendorHash", "fetchSubmodules"} <= set(source)
+    except (KeyError, TypeError):
+        return None
+    wanted = (*github_repo(spec.base_url), f"v{spec.version}")
+    return source if complete and locked == wanted else None
+
+
+def read_existing_lock(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def resolve_cli_spec(packages: list[dict]) -> CliSpec | None:
     for pkg in packages:
         if pkg.get("name") == "pulumi":
@@ -331,6 +371,10 @@ def build_lock(specs: list[PluginSpec], cli: CliSpec | None) -> dict:
             "baseURL": spec.base_url,
             "hashes": dict(sorted(spec.hashes.items())),
         }
+        if spec.origin is not None:
+            plugins[spec.name]["from"] = spec.origin
+        if spec.source is not None:
+            plugins[spec.name]["source"] = spec.source
     lock: dict = {"version": LOCK_FORMAT_VERSION, "plugins": plugins}
     if cli is not None:
         lock["cli"] = {
@@ -386,8 +430,21 @@ def main(argv: list[str] | None = None) -> int:
         help="don't write anything; exit 1 with a diff if the existing "
              "output file is missing or out of date with uv.lock (for CI)",
     )
+    parser.add_argument(
+        "--refresh-source",
+        action="store_true",
+        help="recompute source hashes even if the output file already has "
+             "them for the locked version",
+    )
     args = parser.parse_args(argv)
+    try:
+        return run(parser, args)
+    except (SettingsError, SourceError) as e:
+        log(f"error: {e}")
+        return 2
 
+
+def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if not args.uv_lock.exists():
         parser.error(f"{args.uv_lock} not found")
 
@@ -401,7 +458,31 @@ def main(argv: list[str] | None = None) -> int:
     if not specs:
         log("No Pulumi resource plugins found in uv.lock")
 
+    project_file = find_project_file(args.uv_lock.parent)
+    if project_file:
+        apply_origins(specs, load_origins(project_file))
+    else:
+        log(f"No Pulumi.yaml next to {args.uv_lock}; "
+            "every provider uses its official release")
+
+    existing_lock = read_existing_lock(args.output)
     for spec in specs:
+        if spec.origin == "nix":
+            log(f"{spec.name} v{spec.version} comes from Nix, nothing to hash")
+            continue
+        if spec.origin == "source":
+            log(f"Resolving source of {spec.name} v{spec.version}")
+            if not args.refresh_source:
+                spec.source = locked_source(existing_lock, spec)
+            if spec.source:
+                log(f"  {spec.name}: keeping the source hashes in {args.output}")
+            elif args.check and not args.refresh_source:
+                log(f"{args.output} has no source hashes for {spec.name} "
+                    f"v{spec.version}; run pulumi2nix-lock to add them")
+                return 1
+            else:
+                spec.source = resolve_source(spec.base_url, spec.version, USER_AGENT)
+            continue
         log(f"Resolving hashes for {spec.name} v{spec.version}")
         if args.index:
             spec.hashes.update(index_hashes(args.index, spec, platforms))

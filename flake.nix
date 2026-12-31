@@ -35,6 +35,14 @@
           pyproject = true;
           src = ./lock;
           build-system = [ pkgs.python3Packages.hatchling ];
+          dependencies = [ pkgs.python3Packages.pyyaml ];
+          # Go is only needed to lock providers from source, so the tool
+          # fetches it then instead of everyone having it in the closure.
+          makeWrapperArgs = [
+            "--set-default"
+            "PULUMI2NIX_GO"
+            (if nixpkgs ? rev then "github:NixOS/nixpkgs/${nixpkgs.rev}#go" else "nixpkgs#go")
+          ];
           meta.mainProgram = "pulumi2nix-lock";
         };
         pulumi2nix-index = walkerFor pkgs;
@@ -74,9 +82,9 @@
       checks = forAllSystems (pkgs: {
         # Rust walker: building the package runs its unit + wiremock tests.
         walker = self.packages.${pkgs.stdenv.hostPlatform.system}.pulumi2nix-index;
-        # Python lock tool: index fast-path + --check mode tests.
+        # Python lock tool: index, direct hashing, source and --check tests.
         lock-tests = pkgs.runCommand "pulumi2nix-lock-tests"
-          { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ]; } ''
           cd ${./lock}
           PYTHONPATH=src python3 -m unittest discover -s tests -v
           touch $out

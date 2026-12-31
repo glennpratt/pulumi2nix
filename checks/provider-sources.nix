@@ -4,14 +4,20 @@
 let
   target = pulumi2nix.systemToTarget.${pkgs.stdenv.hostPlatform.system};
 
-  lockFile = builtins.toFile "pulumi-lock.json" (builtins.toJSON {
+  mkLock = extra: builtins.toFile "pulumi-lock.json" (builtins.toJSON {
     version = 1;
-    plugins = lib.genAttrs [ "aaa" "bbb" ] (name: {
-      version = "1.2.3";
-      baseURL = "https://example.invalid/${name}";
-      hashes.${target} = lib.fakeHash;
-    });
+    plugins = lib.recursiveUpdate
+      (lib.genAttrs [ "aaa" "bbb" ] (name: {
+        version = "1.2.3";
+        baseURL = "https://example.invalid/${name}";
+        hashes.${target} = lib.fakeHash;
+      }))
+      extra;
   });
+  lockFile = mkLock { };
+  sourceLock = mkLock {
+    aaa = { from = "source"; source.hash = "the-locked-hash"; };
+  };
 
   build = { name, version, bin ? "pulumi-resource-${name}" }:
     pkgs.runCommandLocal "fake-${name}-${version}" { inherit version; } ''
@@ -47,7 +53,34 @@ let
   optOut = pluginsOf { sourcePreference = "source"; providers = withRecipes { bbb.from = "release"; }; };
   given = pluginsOf { providers.aaa.package = build { name = "aaa"; version = "1.2.3"; }; };
 
+  # What a recipe is given, by way of the package it returns.
+  usesSource.aaa.recipe = { version, source }:
+    (build { name = "aaa"; inherit version; }).overrideAttrs { inherit (source) hash; };
+
   cases = {
+    "the lock's from is followed" = same source.aaa
+      (pluginsOf { lockFile = sourceLock; providers = recipes; }).aaa;
+    "the lock's from wins over sourcePreference" =
+      same (released "aaa") (pluginsOf {
+        lockFile = mkLock { aaa.from = "release"; };
+        sourcePreference = "source";
+        providers = recipes;
+      }).aaa;
+    "providers wins over the lock's from" =
+      same (released "aaa") (pluginsOf {
+        lockFile = sourceLock;
+        providers.aaa.from = "release";
+      }).aaa;
+    "a package wins over the lock's from" = same given.aaa (pluginsOf {
+      lockFile = sourceLock;
+      providers.aaa.package = build { name = "aaa"; version = "1.2.3"; };
+    }).aaa;
+    "a recipe gets the lock's source" =
+      !same source.aaa (pluginsOf { lockFile = sourceLock; providers = usesSource; }).aaa;
+    "a recipe using source fails without it in the lock" =
+      fails { providers = lib.recursiveUpdate usesSource { aaa.from = "source"; }; };
+    "from nix in the lock without a package fails" =
+      fails { lockFile = mkLock { aaa.from = "nix"; }; };
     "default is the release binary" =
       same default.aaa (released "aaa") && same default.bbb (released "bbb");
     "sourcePreference applies to every provider" =
